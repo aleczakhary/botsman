@@ -162,6 +162,8 @@ async function main(): Promise<void> {
     // /env vars — read fresh per container create, so a change + redeploy
     // always ships the current set.
     (slug) => store.envAll(slug),
+    // Screenshots run in throwaway containers of the same image as the agent.
+    agentImage,
   );
   const controlUrl = process.env.BOTSMAN_CONTROL_URL ?? `http://127.0.0.1:${CONTROL_PORT}`;
   // LLM-based slug naming: Messages API with an API key, a one-turn claude

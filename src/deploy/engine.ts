@@ -16,7 +16,7 @@ import type { ProjectMeta, StageReporter } from '../types.js';
 export const SERVICE_PORT = 3000;
 export const DAEMON_CONTAINER = 'botsman-daemon';
 export const CADDY_CONTAINER = 'botsman-caddy';
-/** Label on one-shot job/migration containers — lets remove() and the startup
+/** Label on one-shot job/migration/screenshot containers — lets remove() and the startup
  *  reconciliation find them (they're NOT botsman.project: the deploy flow's
  *  old-container cleanup and the monitor must not mistake a job for the app). */
 export const JOB_LABEL = 'botsman.job';
@@ -132,6 +132,9 @@ export class DockerDeployEngine implements DeployEngine {
     private preMigrationBackup?: (project: ProjectMeta) => Promise<void>,
     /** Owner-set env vars (/env) injected into every project container. */
     private userEnv?: (slug: string) => Record<string, string>,
+    /** Image for the throwaway screenshot container (Node + Chromium + the
+     *  compiled worker) — the botsman image itself. */
+    private screenshotImage = 'botsman',
   ) {}
 
   netName(slug: string): string {
@@ -233,7 +236,15 @@ export class DockerDeployEngine implements DeployEngine {
           `Check the wildcard DNS record *.${this.baseDomain} → this server's IP; the TLS certificate may take a couple more minutes to issue.`;
 
       report('screenshot');
-      const screenshotPath = await takeScreenshot(internalUrl, slug);
+      // In a throwaway hardened container on the project network — never a
+      // browser inside the daemon (see deploy/screenshot.ts).
+      const screenshotPath = await takeScreenshot(this.docker, {
+        image: this.screenshotImage,
+        network: this.netName(slug),
+        url: internalUrl,
+        slug,
+        labels: { [JOB_LABEL]: slug },
+      });
 
       return { ok: true, image, containerName: name, url: publicUrl, screenshotPath, publicWarning, checksRun };
     } catch (e) {
@@ -601,8 +612,9 @@ export class DockerDeployEngine implements DeployEngine {
     if (!nets.some((n) => n.Name === name)) {
       await this.docker.createNetwork({ Name: name, Driver: 'bridge', Internal: false });
     }
-    // Caddy must reach the service; the daemon needs it for smoke-checks and
-    // screenshots; Postgres serves the project's database. Attaching shared
+    // Caddy must reach the service; the daemon needs it for smoke-checks
+    // (screenshots run in their own container on this network); Postgres
+    // serves the project's database. Attaching shared
     // infra to the per-project network keeps services isolated from each other.
     for (const member of [CADDY_CONTAINER, DAEMON_CONTAINER, PG_CONTAINER]) {
       await this.connectToNetwork(name, member);
