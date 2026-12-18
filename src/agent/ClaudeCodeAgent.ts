@@ -5,6 +5,8 @@ import { PassThrough } from 'node:stream';
 import type Dockerode from 'dockerode';
 import { logger } from '../logger.js';
 import { buildSystemPrompt } from './systemPrompt.js';
+import { agentAuthEnv } from './keyProxyCore.js';
+import { startKeyProxy, type KeyProxyHandle } from './keyProxySidecar.js';
 import type { AgentRunInput, AgentRunResult, CodingAgent } from './CodingAgent.js';
 
 export interface ClaudeCodeAgentOptions {
@@ -30,6 +32,8 @@ export interface ClaudeCodeAgentOptions {
   /** Service internal port — used in the system prompt contract. */
   port: number;
   dbEnv: Record<string, string>;
+  /** Tests only: point the credential proxy at a mock Anthropic. */
+  keyProxyUpstream?: string;
 }
 
 export const AGENT_LABEL = 'botsman.agent';
@@ -39,10 +43,14 @@ const execFileP = promisify(execFile);
 /**
  * Runs Claude Code headless in a DEDICATED throwaway container (§5 isolation):
  * the only mount is the project directory; no docker socket, no Botsman
- * config/db, and no project networks (default bridge → internet egress only,
- * isolated from caddy/postgres/daemon). Even a fully prompt-injected agent is
- * confined to its own project files. Hard timeout + max-turns cap protect
- * against runaway loops and token burn (AC-F2).
+ * config/db, and no project networks (a private per-run network with internet
+ * egress, isolated from caddy/postgres/daemon). Even a fully prompt-injected
+ * agent is confined to its own project files.
+ *
+ * The agent never holds the Anthropic credential: it gets a placeholder and
+ * ANTHROPIC_BASE_URL pointing at a per-run credential proxy (keyProxy.ts) that
+ * is the only other member of its network. Hard timeout + max-turns cap
+ * protect against runaway loops and token burn (AC-F2).
  */
 export class ClaudeCodeAgent implements CodingAgent {
   constructor(private opts: ClaudeCodeAgentOptions) {
@@ -99,6 +107,28 @@ export class ClaudeCodeAgent implements CodingAgent {
 
     logger.info('agent run start', { mode: input.mode, slug, image, maxTurns, timeoutMs, runUid });
 
+    // The real credential goes to the proxy container only. If the proxy can't
+    // start, the run FAILS — never fall back to putting the key in the agent.
+    let proxy: KeyProxyHandle;
+    const kind = this.opts.oauthToken ? 'oauth' : 'apikey'; // subscription token wins
+    try {
+      proxy = await startKeyProxy(this.opts.docker, {
+        image,
+        runId: `${slug}-${Date.now().toString(36)}`,
+        kind,
+        secret: (this.opts.oauthToken ?? this.opts.apiKey)!,
+        labels: { [AGENT_LABEL]: slug },
+        upstream: this.opts.keyProxyUpstream,
+      });
+    } catch (e) {
+      return {
+        ok: false,
+        summary: '',
+        error: `Failed to start the agent's credential proxy (image ${image}): ${(e as Error).message}`,
+        durationMs: Date.now() - started,
+      };
+    }
+
     let container: Dockerode.Container | null = null;
     try {
       container = await this.opts.docker.createContainer({
@@ -109,17 +139,17 @@ export class ClaudeCodeAgent implements CodingAgent {
         WorkingDir: '/work',
         User: `${runUid}:${runGid}`,
         Env: [
-          // Subscription token wins over the API key when both are set.
-          ...(this.opts.oauthToken
-            ? [`CLAUDE_CODE_OAUTH_TOKEN=${this.opts.oauthToken}`]
-            : [`ANTHROPIC_API_KEY=${this.opts.apiKey}`]),
+          // Placeholder credential + proxy URL — the real one never enters this container.
+          ...agentAuthEnv(kind, proxy.proxyUrl),
           'HOME=/tmp/agent-home', // ephemeral; nothing persists between runs
           'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1',
         ],
         Labels: { [AGENT_LABEL]: slug },
         HostConfig: {
           Binds: [readOnly ? `${hostDir}:/work:ro` : `${hostDir}:/work`],
-          NetworkMode: 'bridge', // NOT botsman/project networks (§5)
+          // Its own per-run network: internet egress + the credential proxy,
+          // NOT botsman/project networks (§5).
+          NetworkMode: proxy.network,
           Memory: 2 * 1024 * 1024 * 1024,
           NanoCpus: 1_000_000_000,
           PidsLimit: 512,
@@ -169,7 +199,9 @@ export class ClaudeCodeAgent implements CodingAgent {
         durationMs: Date.now() - started,
       };
     } finally {
+      // Agent first: the network can't be removed while a member is attached.
       if (container) await container.remove({ force: true }).catch(() => {});
+      await proxy.cleanup();
     }
   }
 }

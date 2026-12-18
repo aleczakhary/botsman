@@ -26,6 +26,31 @@ otherwise.
   in the Security section of the README.
 - The project is in alpha and has not had an external security audit yet.
 
+## The Anthropic credential and the coding agent
+
+The coding agent runs arbitrary code with `--dangerously-skip-permissions`:
+packages it installs, pages it reads, files you attach. Anything in its
+environment must be assumed readable by an attacker. So the agent container
+never receives your API key or subscription token. Each run gets:
+
+- a private Docker network with exactly two members, the agent and a
+  credential proxy (`src/agent/keyProxy.ts`);
+- a same-shaped placeholder credential and `ANTHROPIC_BASE_URL` pointing at the
+  proxy.
+
+The proxy is the only holder of the real credential. It drops whatever
+credential the agent sent, injects the real one, and forwards only
+`POST /v1/messages` and `/v1/messages/count_tokens` to `api.anthropic.com`;
+everything else gets 403. It runs locked down (no mounts, uid 1000, no
+capabilities, read-only rootfs) and is removed with its network when the run
+ends. If it can't start, the run fails; Botsman never falls back to giving the
+agent the real key.
+
+Residual risk: a compromised run can still spend tokens through the proxy while
+it runs (bounded by the max-turns and wall-clock caps). It cannot take the key
+away. If you suspect a leak from an older version, rotate the key or re-run
+`claude setup-token`.
+
 ## Rendering untrusted pages (screenshots)
 
 After each deploy Botsman screenshots the new page. That page is agent-written

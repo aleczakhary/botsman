@@ -716,6 +716,15 @@ export class Orchestrator {
         logger.warn('container cleanup failed', { label, error: String(e) });
       }
     }
+    // Per-run agent networks (agent + credential proxy) a crash left behind —
+    // after the containers above, since a network with members can't go.
+    try {
+      const nets = await docker.listNetworks({ filters: { label: [AGENT_LABEL] } });
+      for (const n of nets) await docker.getNetwork(n.Id).remove().catch(() => {});
+      if (nets.length) notes.push(`removed stale agent networks: ${nets.length}`);
+    } catch (e) {
+      logger.warn('network cleanup failed', { error: String(e) });
+    }
     return { notes, resumable };
   }
 

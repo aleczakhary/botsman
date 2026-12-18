@@ -489,7 +489,7 @@ describe('Orchestrator pipeline', () => {
     });
     store.createTask('hello-world', 'create', 'teen hello world');
 
-    const docker = { listContainers: async () => [] } as unknown as Dockerode;
+    const docker = { listContainers: async () => [], listNetworks: async () => [] } as unknown as Dockerode;
     const { notes, resumable } = await orch.reconcileOnStartup(docker);
 
     expect(notes.some((n) => n.includes('tasks interrupted by the restart: 1'))).toBe(true);
