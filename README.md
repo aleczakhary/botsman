@@ -224,6 +224,7 @@ Botsman gives a coding agent the ability to run code and deploy services on your
 
 - Each deployed service runs in its own container, as a non-root user, with resource limits, on its own network.
 - The coding agent runs in a throwaway container with only its project directory mounted — no access to other projects, the Docker socket, or Botsman's config.
+- Screenshots of a deployed page are taken by a headless browser in its own throwaway container — nothing mounted, no secrets, read-only filesystem, all capabilities dropped, only the project's network. The daemon never runs a browser itself, so a hostile page can't reach the Docker socket or your config.
 - Your Telegram token and Botsman's config live only in a `chmod 600` file and in daemon memory — never mounted into any container, never committed to git. The LLM key is handed only to the agent's container and never reaches deployed services. Per-project database credentials are injected into the service's environment only.
 - The Telegram gateway only responds to whitelisted owner accounts (add or remove them in `/setup → 👥 Owners`; every owner has full, equal access). Destructive actions require explicit confirmation.
 
