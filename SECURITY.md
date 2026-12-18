@@ -26,6 +26,19 @@ otherwise.
   in the Security section of the README.
 - The project is in alpha and has not had an external security audit yet.
 
+## Rendering untrusted pages (screenshots)
+
+After each deploy Botsman screenshots the new page. That page is agent-written
+code plus whatever third-party scripts it loads, so it is treated as hostile.
+Chromium inside a container cannot use its own sandbox, so the browser never
+runs in the daemon (which holds the Docker socket and every secret). It runs in
+a throwaway container (`src/deploy/screenshot.ts`, `screenshotContainerSpec`)
+that is itself the sandbox: no mounts, no secrets in its environment, an
+unprivileged user, all capabilities dropped, `no-new-privileges`, a read-only
+root filesystem, RAM/CPU/PID limits, a wall-clock cap, and only the project's
+own network. The PNG comes back over stdout and is validated (strict base64,
+PNG signature, 10 MB cap) before it is stored.
+
 ## Privileged host execution (DevOps room)
 
 The in-chat **Server (DevOps)** room can run host-level operations — host

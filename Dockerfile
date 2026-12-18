@@ -18,8 +18,10 @@ WORKDIR /opt/botsman
 COPY package*.json ./
 RUN npm ci --no-audit --no-fund
 
-# Chromium + system deps for screenshots. Fixed path: the daemon may run as a
-# non-root UID at runtime, so browsers must not live under build-time $HOME.
+# Chromium + system deps for screenshots. Used ONLY by throwaway screenshot
+# containers (dist/deploy/screenshotWorker.js) — the daemon never launches a
+# browser itself. Fixed path: those containers run as a non-root UID, so
+# browsers must not live under build-time $HOME.
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 RUN npx playwright install --with-deps chromium && chmod -R a+rX /ms-playwright
 
